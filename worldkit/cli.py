@@ -6,8 +6,9 @@ Examples::
     worldkit fetch "California City, CA" --center 35.12255,-117.967083 \
         --radius 1.5km --out bundles/california_city
 
-    # Aircraft-altitude world: OSM + 2D aerial tiles (needs CESIUM_ION_TOKEN)
-    worldkit fetch "California City, CA" --mode 2d --zoom 17 --out ...
+    # Aircraft-altitude world: OSM + public-domain USDA NAIP aerial tiles
+    worldkit fetch "California City, CA" --mode 2d --imagery-source naip \
+        --zoom 17 --out ...
 
     # Ground-robot world: OSM + streamed Google 3D tiles (needs GOOGLE_MAPS_API_KEY)
     worldkit fetch "California City, CA" --mode 3d --out ...
@@ -41,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
         "--mode",
         choices=["osm", "2d", "3d"],
         default="osm",
-        help="osm: vectors only; 2d: + Cesium ion aerial tiles (planes); "
+        help="osm: vectors only; 2d: + NAIP/Cesium aerial tiles (planes); "
         "3d: + Google photorealistic 3D tiles (ground robots)",
     )
     fetch.add_argument("--out", type=Path, default=None, help="bundle directory")
@@ -57,16 +58,31 @@ def main(argv: list[str] | None = None) -> int:
     fetch.add_argument("--zoom", type=int, default=17, help="2d tile zoom (default 17)")
     fetch.add_argument("--max-tiles", type=int, default=None, help="2d tile budget")
     fetch.add_argument(
+        "--imagery-source",
+        choices=["cesium", "naip"],
+        default="cesium",
+        help="2d imagery provider: cesium (token required) or public-domain naip",
+    )
+    fetch.add_argument(
         "--api-key", default=None,
         help="Google Maps API key for --mode 3d (default: GOOGLE_MAPS_API_KEY env)",
     )
     fetch.add_argument(
         "--ion-token", default=None,
-        help="Cesium ion token for --mode 2d (default: CESIUM_ION_TOKEN env)",
+        help="Cesium ion token for --imagery-source cesium (default: CESIUM_ION_TOKEN env)",
     )
 
     info = sub.add_parser("info", help="summarise an existing bundle")
     info.add_argument("bundle", type=Path)
+
+    simulate = sub.add_parser(
+        "simulate", help="open an interactive 2D bundle simulator in a browser"
+    )
+    simulate.add_argument("bundle", type=Path)
+    simulate.add_argument("--port", type=int, default=8000)
+    simulate.add_argument(
+        "--no-open", action="store_true", help="serve without opening a browser"
+    )
 
     serve3d = sub.add_parser(
         "serve3d",
@@ -80,6 +96,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "info":
         return _cmd_info(args)
+    if args.command == "simulate":
+        from worldkit.preview import serve_simulator
+
+        serve_simulator(args.bundle, port=args.port, open_browser=not args.no_open)
+        return 0
     if args.command == "serve3d":
         from worldkit.imagery.google3d import serve_3d_proxy
 
@@ -122,14 +143,21 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
             print(f"  osm/{layer}: {n} features")
 
     if args.mode == "2d":
-        from worldkit.imagery.cesium2d import download_2d_imagery
-
-        kwargs = {"zoom": args.zoom, "token": args.ion_token}
+        kwargs = {"zoom": args.zoom}
         if args.max_tiles:
             kwargs["max_tiles"] = args.max_tiles
-        layer_info = download_2d_imagery(bundle, **kwargs)
+        if args.imagery_source == "naip":
+            from worldkit.imagery.naip import download_naip_imagery
+
+            layer_info = download_naip_imagery(bundle, **kwargs)
+        else:
+            from worldkit.imagery.cesium2d import download_2d_imagery
+
+            kwargs["token"] = args.ion_token
+            layer_info = download_2d_imagery(bundle, **kwargs)
         print(
-            f"  imagery2d: {layer_info['tiles']} tiles at z{args.zoom} "
+            f"  imagery2d: {layer_info['tiles']} tiles from "
+            f"{layer_info['provider']} at z{args.zoom} "
             f"({layer_info['meters_per_pixel']} m/px, {layer_info['bytes']/1e6:.1f} MB)"
         )
     elif args.mode == "3d":

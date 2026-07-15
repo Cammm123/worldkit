@@ -1,0 +1,92 @@
+from worldkit.area import AreaOfInterest, BBox
+from worldkit.bundle import WorldBundle
+from worldkit.imagery.naip import download_naip_imagery
+
+
+class FakeResponse:
+    def __init__(self, *, payload=None, content=b"", content_type="application/json"):
+        self._payload = payload
+        self.content = content
+        self.headers = {"Content-Type": content_type}
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._payload
+
+
+class FakeSession:
+    def __init__(self):
+        self.calls = []
+
+    def get(self, url, *, params, timeout):
+        self.calls.append((url, params, timeout))
+        if url.endswith("/query"):
+            return FakeResponse(
+                payload={
+                    "features": [
+                        {"attributes": {"QQDATE": 1719619200000}},
+                        {"attributes": {"QQDATE": 1719619200000}},
+                    ]
+                }
+            )
+        return FakeResponse(
+            content=b"\xff\xd8fake-jpeg\xff\xd9", content_type="image/jpeg"
+        )
+
+
+def test_download_naip_writes_xyz_tiles_and_manifest(tmp_path):
+    aoi = AreaOfInterest(
+        name="California City", bbox=BBox(-117.968, 35.122, -117.967, 35.123)
+    )
+    bundle = WorldBundle.create(tmp_path / "bundle", aoi)
+    session = FakeSession()
+
+    info = download_naip_imagery(
+        bundle, zoom=17, workers=1, session=session, max_tiles=10
+    )
+
+    files = list((bundle.root / "imagery2d" / "17").glob("*/*.jpg"))
+    assert len(files) == info["tiles"]
+    assert info["provider_id"] == "usda-naip"
+    assert info["capture_dates"] == ["2024-06-29"]
+    assert info["redistributable"] is True
+    assert bundle.manifest["layers"]["imagery2d"] == info
+    export_call = next(call for call in session.calls if call[0].endswith("/exportImage"))
+    assert export_call[1]["bboxSR"] == "4326"
+    assert export_call[1]["imageSR"] == "3857"
+    assert export_call[1]["size"] == "256,256"
+
+
+def test_naip_rejects_area_outside_conus(tmp_path):
+    bundle = WorldBundle.create(
+        tmp_path / "bundle",
+        AreaOfInterest(name="London", bbox=BBox(-0.2, 51.4, 0.0, 51.6)),
+    )
+    try:
+        download_naip_imagery(bundle, zoom=17, session=FakeSession())
+    except RuntimeError as error:
+        assert "continental United States" in str(error)
+    else:
+        raise AssertionError("expected an out-of-coverage error")
+
+
+def test_naip_rejects_existing_other_imagery_provider(tmp_path):
+    bundle = WorldBundle.create(
+        tmp_path / "bundle",
+        AreaOfInterest(
+            name="California City", bbox=BBox(-117.968, 35.122, -117.967, 35.123)
+        ),
+    )
+    bundle.add_layer(
+        "imagery2d",
+        {"provider": "bing-aerial-via-ion-2", "provider_id": "cesium-ion"},
+        "Imagery via Cesium ion",
+    )
+    try:
+        download_naip_imagery(bundle, zoom=17, session=FakeSession())
+    except RuntimeError as error:
+        assert "another provider" in str(error)
+    else:
+        raise AssertionError("expected an imagery-provider conflict")
