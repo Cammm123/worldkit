@@ -86,16 +86,44 @@ bundles/california_city/
 
 ## 2D aerial imagery
 
+worldkit ships two providers for `--mode 2d`. Pick based on where your area
+is and what you're willing to trade for quality.
+
+| Source | Cost | Coverage | Redistributable |
+|---|---|---|---|
+| `naip` | free — no key | Continental US only | Yes — U.S. public domain |
+| `cesium` | paid Cesium ion plan | Worldwide | No |
+
+### NAIP — free, U.S. only
+
 `--imagery-source naip` requests the latest USDA National Agriculture Imagery
 Program mosaic from USDA's public ImageServer, converts it to aligned local
 Web Mercator XYZ tiles, and records every acquisition date intersecting the
-area in `manifest.json`. NAIP needs no API key, is available in the continental
-United States, and is public domain. Zoom 17 is roughly 1 m/px at California
-City; zoom 18 is roughly 0.5 m/px and produces about four times as many tiles.
+area in `manifest.json`. Zoom 17 is roughly 1 m/px at California City; zoom
+18 is roughly 0.5 m/px and produces about four times as many tiles.
 
-Use `--imagery-source cesium` when NAIP has no coverage and you have a Cesium
-ion token. Cesium imagery remains subject to its provider terms and is marked
-non-redistributable in the manifest.
+Trade-offs before you pick it:
+
+- **U.S. only.** worldkit refuses to fetch outside the published continental
+  US extent — pick Cesium for anything else.
+- **Refresh cadence.** Each state is re-flown every two to three years; the
+  sensor world is the last NAIP survey, not last week's imagery.
+- **Resolution ceiling.** ~1 m/px at z17 is fine for high-altitude flight
+  planning; below a few hundred feet you'll want Cesium (or 3D tiles).
+
+Because NAIP is public domain, bundles built with it are freely shareable
+with USDA attribution.
+
+### Cesium ion — paid, worldwide
+
+`--imagery-source cesium` fetches Bing / provider mosaics through a Cesium
+ion token (`CESIUM_ION_TOKEN` or `--ion-token`). Use it when NAIP has no
+coverage — anywhere outside the continental US — or when you need higher
+resolution or more recent imagery than the NAIP cadence provides.
+
+Cesium imagery stays subject to your ion plan's terms; bundles are marked
+`"redistributable": false` in the manifest, and each user brings their own
+key.
 
 ## 3D streaming
 
