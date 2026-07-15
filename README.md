@@ -2,13 +2,14 @@
 
 Build a self-contained **world bundle** for any city: OpenStreetMap vectors
 plus, depending on your platform's altitude and memory budget, either **2D
-aerial imagery** (Cesium ion) or a **regional 3D photorealistic cache**
+aerial imagery** (public-domain USDA NAIP in the continental US, or Cesium
+ion) or a **regional 3D photorealistic cache**
 (Google Map Tiles API, Photorealistic 3D Tiles).
 
 | Your agent | Mode | Imagery source | Why |
 |---|---|---|---|
 | Quadruped / ground robot | `3d` | Google Photorealistic 3D Tiles (**streamed**) | needs building geometry at street level |
-| Fixed-wing / high-altitude drone | `2d` | Cesium ion aerial tiles | at 1500 ft, 3D meshes waste memory |
+| Fixed-wing / high-altitude drone | `2d` | USDA NAIP or Cesium ion aerial tiles | at 1500 ft, 3D meshes waste memory |
 | Planner / prior-only pipelines | `osm` | none | vectors are enough |
 
 Google's terms allow the 3D mesh to be *live-streamed for visualization
@@ -31,7 +32,8 @@ pip install -e .            # from this directory; only dependency is requests
 | Mode | Env var | Where to get it |
 |---|---|---|
 | `osm` | — | none needed |
-| `2d`  | `CESIUM_ION_TOKEN` | ion.cesium.com → Access Tokens |
+| `2d --imagery-source naip` | — | none needed (continental US only) |
+| `2d --imagery-source cesium` | `CESIUM_ION_TOKEN` | ion.cesium.com → Access Tokens |
 | `3d`  | `GOOGLE_MAPS_API_KEY` | Google Cloud console, enable **Map Tiles API** |
 
 ## Quick start — California City
@@ -42,9 +44,10 @@ worldkit fetch "California City, CA" \
     --center 35.12255,-117.967083 --radius 1.5km \
     --out bundles/california_city
 
-# 2. Plane above the city: add 2D aerial tiles (~1.2 m/px at z17)
-CESIUM_ION_TOKEN=... worldkit fetch "California City, CA" \
-    --center 35.12255,-117.967083 --radius 1.5km --mode 2d --zoom 17 \
+# 2. Plane above the city: add public-domain NAIP aerial tiles (~1 m/px at z17)
+worldkit fetch "California City, CA" \
+    --center 35.12255,-117.967083 --radius 1.5km \
+    --mode 2d --imagery-source naip --zoom 17 \
     --out bundles/california_city
 
 # 3. Robot dog in the city: provision streamed Google 3D tiles
@@ -53,9 +56,16 @@ GOOGLE_MAPS_API_KEY=... worldkit fetch "California City, CA" \
     --out bundles/california_city
 ```
 
-Open `bundles/california_city/preview.html` in a browser to sanity-check the
-vectors and 2D imagery. Inspect `manifest.json` (or `worldkit info <bundle>`)
-for bbox, ENU origin, layer inventory, and required attribution.
+Launch the interactive 2D simulator to inspect the imagery, toggle vector
+layers, adjust imagery opacity, and fly a marker over the bundle with WASD:
+
+```bash
+worldkit simulate bundles/california_city
+```
+
+You can also open `preview.html` directly. Inspect `manifest.json` (or
+`worldkit info <bundle>`) for bbox, ENU origin, layer inventory, imagery
+capture dates, and required attribution.
 
 Without `--radius`, the geocoded administrative boundary is used — for
 California City that is ~46 x 29 km (third-largest city in California by
@@ -73,6 +83,47 @@ bundles/california_city/
   imagery3d/cache/          # ephemeral proxy cache — never ship this
   preview.html
 ```
+
+## 2D aerial imagery
+
+worldkit ships two providers for `--mode 2d`. Pick based on where your area
+is and what you're willing to trade for quality.
+
+| Source | Cost | Coverage | Redistributable |
+|---|---|---|---|
+| `naip` | free — no key | Continental US only | Yes — U.S. public domain |
+| `cesium` | paid Cesium ion plan | Worldwide | No |
+
+### NAIP — free, U.S. only
+
+`--imagery-source naip` requests the latest USDA National Agriculture Imagery
+Program mosaic from USDA's public ImageServer, converts it to aligned local
+Web Mercator XYZ tiles, and records every acquisition date intersecting the
+area in `manifest.json`. Zoom 17 is roughly 1 m/px at California City; zoom
+18 is roughly 0.5 m/px and produces about four times as many tiles.
+
+Trade-offs before you pick it:
+
+- **U.S. only.** worldkit refuses to fetch outside the published continental
+  US extent — pick Cesium for anything else.
+- **Refresh cadence.** Each state is re-flown every two to three years; the
+  sensor world is the last NAIP survey, not last week's imagery.
+- **Resolution ceiling.** ~1 m/px at z17 is fine for high-altitude flight
+  planning; below a few hundred feet you'll want Cesium (or 3D tiles).
+
+Because NAIP is public domain, bundles built with it are freely shareable
+with USDA attribution.
+
+### Cesium ion — paid, worldwide
+
+`--imagery-source cesium` fetches Bing / provider mosaics through a Cesium
+ion token (`CESIUM_ION_TOKEN` or `--ion-token`). Use it when NAIP has no
+coverage — anywhere outside the continental US — or when you need higher
+resolution or more recent imagery than the NAIP cadence provides.
+
+Cesium imagery stays subject to your ion plan's terms; bundles are marked
+`"redistributable": false` in the manifest, and each user brings their own
+key.
 
 ## 3D streaming
 
@@ -98,12 +149,12 @@ Keep Google's on-screen attribution visible in whatever client you use
 
 ```python
 from worldkit import geocode, fetch_osm, WorldBundle
-from worldkit.imagery import download_2d_imagery, provision_3d_streaming
+from worldkit.imagery import download_naip_imagery, provision_3d_streaming
 
 aoi = geocode("California City, CA", radius_m=1500, center=(35.12255, -117.967083))
 bundle = WorldBundle.create("bundles/california_city", aoi)
 bundle.write_osm_layers(fetch_osm(aoi.bbox))
-provision_3d_streaming(bundle)   # or download_2d_imagery(bundle, zoom=17)
+download_naip_imagery(bundle, zoom=17)  # or provision_3d_streaming(bundle)
 bundle.save()
 ```
 
@@ -115,6 +166,8 @@ bundle, and each user's provider agreement travels with their key.
 
 - **OSM layers are ODbL** — freely redistributable with attribution. Bundles
   containing only `osm/` (mode `osm`) can be shared as benchmark artifacts.
+- **USDA NAIP imagery is U.S. public domain** and can be stored and shared.
+  worldkit retains USDA attribution plus capture dates in the manifest.
 - **Google 3D Tiles**: the [Map Tiles API policies](https://developers.google.com/maps/documentation/tile/policies)
   restrict content to live-streamed visualization — no bulk pre-fetch,
   offline bundles, redistribution, or severing the connection. worldkit
