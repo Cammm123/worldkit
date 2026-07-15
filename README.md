@@ -1,0 +1,137 @@
+# worldkit
+
+Build a self-contained **world bundle** for any city: OpenStreetMap vectors
+plus, depending on your platform's altitude and memory budget, either **2D
+aerial imagery** (Cesium ion) or a **regional 3D photorealistic cache**
+(Google Map Tiles API, Photorealistic 3D Tiles).
+
+| Your agent | Mode | Imagery source | Why |
+|---|---|---|---|
+| Quadruped / ground robot | `3d` | Google Photorealistic 3D Tiles (**streamed**) | needs building geometry at street level |
+| Fixed-wing / high-altitude drone | `2d` | Cesium ion aerial tiles | at 1500 ft, 3D meshes waste memory |
+| Planner / prior-only pipelines | `osm` | none | vectors are enough |
+
+Google's terms allow the 3D mesh to be *live-streamed for visualization
+only* — no bulk download, no offline bundles. Mode `3d` therefore
+provisions a streaming session (config, viewer, caching proxy) instead of
+storing tiles; see "3D streaming" below.
+
+Every mode always includes the OSM vector layers (buildings, roads, aeroways,
+water, landuse, barriers, power, POIs) — those are the semantic priors an
+agentic navigation stack reasons over; the imagery is the world it perceives.
+
+## Install
+
+```bash
+pip install -e .            # from this directory; only dependency is requests
+```
+
+## Credentials
+
+| Mode | Env var | Where to get it |
+|---|---|---|
+| `osm` | — | none needed |
+| `2d`  | `CESIUM_ION_TOKEN` | ion.cesium.com → Access Tokens |
+| `3d`  | `GOOGLE_MAPS_API_KEY` | Google Cloud console, enable **Map Tiles API** |
+
+## Quick start — California City
+
+```bash
+# 1. Vectors only, mission-sized area around the town center (no keys)
+worldkit fetch "California City, CA" \
+    --center 35.12255,-117.967083 --radius 1.5km \
+    --out bundles/california_city
+
+# 2. Plane above the city: add 2D aerial tiles (~1.2 m/px at z17)
+CESIUM_ION_TOKEN=... worldkit fetch "California City, CA" \
+    --center 35.12255,-117.967083 --radius 1.5km --mode 2d --zoom 17 \
+    --out bundles/california_city
+
+# 3. Robot dog in the city: provision streamed Google 3D tiles
+GOOGLE_MAPS_API_KEY=... worldkit fetch "California City, CA" \
+    --center 35.12255,-117.967083 --radius 1.5km --mode 3d \
+    --out bundles/california_city
+```
+
+Open `bundles/california_city/preview.html` in a browser to sanity-check the
+vectors and 2D imagery. Inspect `manifest.json` (or `worldkit info <bundle>`)
+for bbox, ENU origin, layer inventory, and required attribution.
+
+Without `--radius`, the geocoded administrative boundary is used — for
+California City that is ~46 x 29 km (third-largest city in California by
+land area), so prefer an explicit radius or `--bbox` for mission areas.
+
+## Bundle layout
+
+```
+bundles/california_city/
+  manifest.json           # area, ENU origin, layers, attribution, provenance
+  osm/buildings.geojson   # + roads, aeroways, water, landuse, pois, ...
+  imagery2d/17/x/y.jpg    # web-mercator XYZ pyramid level   (mode 2d)
+  imagery3d/streaming.json  # how to stream the 3D world       (mode 3d)
+  imagery3d/view3d.html     # CesiumJS viewer (bring your own key)
+  imagery3d/cache/          # ephemeral proxy cache — never ship this
+  preview.html
+```
+
+## 3D streaming
+
+Mode `3d` stores **no Google content** in the bundle. It writes
+`streaming.json` (root tileset URL + auth contract) and `view3d.html`, and
+validates your key against the root tileset. At runtime you have two options:
+
+- **Direct**: point CesiumJS / `3d-tiles-renderer` (three.js) / Cesium for
+  Unreal-Unity-Omniverse at
+  `https://tile.googleapis.com/v1/3dtiles/root.json?key=$GOOGLE_MAPS_API_KEY`.
+  Open `view3d.html?key=...` for a quick look.
+- **Proxy**: `worldkit serve3d <bundle> --port 8787`, then point the engine at
+  `http://127.0.0.1:8787/v1/3dtiles/root.json` (no key in the URL). The proxy
+  injects your key and keeps a disk cache that honours each tile's
+  `Cache-Control` header — the performance caching Google's terms allow — so
+  repeated runs over the same city are fast and cheap. Entries expire
+  automatically; `imagery3d/cache/` is ephemeral and must not be shipped.
+
+Keep Google's on-screen attribution visible in whatever client you use
+(`view3d.html` and the Cesium engine plugins do this for you).
+
+## Python API
+
+```python
+from worldkit import geocode, fetch_osm, WorldBundle
+from worldkit.imagery import download_2d_imagery, provision_3d_streaming
+
+aoi = geocode("California City, CA", radius_m=1500, center=(35.12255, -117.967083))
+bundle = WorldBundle.create("bundles/california_city", aoi)
+bundle.write_osm_layers(fetch_osm(aoi.bbox))
+provision_3d_streaming(bundle)   # or download_2d_imagery(bundle, zoom=17)
+bundle.save()
+```
+
+## Licensing / attribution
+
+Keys are always the *user's own* (`GOOGLE_MAPS_API_KEY` / `CESIUM_ION_TOKEN`,
+or `--api-key` / `--ion-token`); worldkit never embeds credentials in a
+bundle, and each user's provider agreement travels with their key.
+
+- **OSM layers are ODbL** — freely redistributable with attribution. Bundles
+  containing only `osm/` (mode `osm`) can be shared as benchmark artifacts.
+- **Google 3D Tiles**: the [Map Tiles API policies](https://developers.google.com/maps/documentation/tile/policies)
+  restrict content to live-streamed visualization — no bulk pre-fetch,
+  offline bundles, redistribution, or severing the connection. worldkit
+  never stores the mesh: mode `3d` provisions streaming, and the `serve3d`
+  proxy caches only per each response's `Cache-Control` header (with a
+  `NOTICE.txt` marking the cache ephemeral). Bundles therefore stay
+  shareable — the Google content stays on Google's servers.
+- **Cesium ion / Bing imagery**: governed by your ion plan's terms; also
+  marked `"redistributable": false`.
+
+Building features carry a `worldkit:height_m` estimate (explicit `height`
+tag, else `building:levels` x 3 m, else 4 m) so a fully-open 2.5D extruded
+world can be built from the OSM layer alone when photorealistic tiles are
+unavailable or their terms don't fit.
+
+## Consuming from WORLDS
+
+A bundle is deliberately plain files: a WORLDS `custom_world` plugin (or the
+CityNav-style bake scripts) can read `osm/*.geojson` as priors and the
+imagery as the sensor world without importing worldkit at runtime.
