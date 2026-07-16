@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 bundles/
+.env
 .DS_Store
 *.egg-info/
 dist/

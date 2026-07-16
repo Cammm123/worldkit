@@ -32,7 +32,7 @@ class FakeSession:
                 }
             )
         return FakeResponse(
-            content=b"\xff\xd8fake-jpeg\xff\xd9", content_type="image/jpeg"
+            content=b"\x89PNG\r\n\x1a\nfake-png", content_type="image/png"
         )
 
 
@@ -47,16 +47,19 @@ def test_download_naip_writes_xyz_tiles_and_manifest(tmp_path):
         bundle, zoom=17, workers=1, session=session, max_tiles=10
     )
 
-    files = list((bundle.root / "imagery2d" / "17").glob("*/*.jpg"))
+    files = list((bundle.root / "imagery2d" / "17").glob("*/*.png"))
     assert len(files) == info["tiles"]
     assert info["provider_id"] == "usda-naip"
     assert info["capture_dates"] == ["2024-06-29"]
     assert info["redistributable"] is True
+    assert info["native_gsd_m"] == 0.3
+    assert info["content_sha256"]
     assert bundle.manifest["layers"]["imagery2d"] == info
     export_call = next(call for call in session.calls if call[0].endswith("/exportImage"))
     assert export_call[1]["bboxSR"] == "4326"
     assert export_call[1]["imageSR"] == "3857"
     assert export_call[1]["size"] == "256,256"
+    assert export_call[1]["format"] == "png24"
 
 
 def test_naip_rejects_area_outside_conus(tmp_path):
@@ -81,12 +84,40 @@ def test_naip_rejects_existing_other_imagery_provider(tmp_path):
     )
     bundle.add_layer(
         "imagery2d",
-        {"provider": "bing-aerial-via-ion-2", "provider_id": "cesium-ion"},
-        "Imagery via Cesium ion",
+        {"provider": "NOAA Digital Coast", "provider_id": "noaa-digital-coast"},
+        "Aerial imagery: NOAA Digital Coast",
     )
     try:
         download_naip_imagery(bundle, zoom=17, session=FakeSession())
     except RuntimeError as error:
-        assert "another provider" in str(error)
+        assert "earlier" in str(error)
     else:
         raise AssertionError("expected an imagery-provider conflict")
+
+
+class InvalidImageSession(FakeSession):
+    def get(self, url, *, params, timeout):
+        if url.endswith("/query"):
+            return super().get(url, params=params, timeout=timeout)
+        return FakeResponse(content=b"not an image", content_type="text/plain")
+
+
+def test_naip_failure_never_installs_partial_tiles(tmp_path):
+    bundle = WorldBundle.create(
+        tmp_path / "bundle",
+        AreaOfInterest(
+            name="California City", bbox=BBox(-117.968, 35.122, -117.967, 35.123)
+        ),
+    )
+
+    try:
+        download_naip_imagery(
+            bundle, zoom=17, workers=1, session=InvalidImageSession(), max_tiles=10
+        )
+    except RuntimeError as error:
+        assert "no partial imagery" in str(error)
+    else:
+        raise AssertionError("expected a tile failure")
+
+    assert not (bundle.root / "imagery2d").exists()
+    assert "imagery2d" not in bundle.manifest["layers"]

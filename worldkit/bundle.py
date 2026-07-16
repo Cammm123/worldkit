@@ -3,11 +3,10 @@
 Layout::
 
     <bundle>/
-      manifest.json          # area, mode, layers, attribution, provenance
+      manifest.json          # area, layers, attribution, provenance
       osm/<layer>.geojson    # vector layers (buildings, roads, ...)
-      imagery2d/<z>/<x>/<y>.jpg + layer.json    # 2D mode
-      imagery3d/tileset.json + tiles/*.glb      # 3D mode
-      preview.html           # quick Leaflet sanity check (OSM + 2D)
+      imagery2d/<z>/<x>/<y>.png                 # NOAA or NAIP imagery
+      preview.html                              # interactive 2D simulator
 """
 
 from __future__ import annotations
@@ -44,8 +43,10 @@ class WorldBundle:
         if existing.exists():
             bundle = cls.load(root)
             bundle.manifest["area"] = _area_dict(aoi)
+            bundle.manifest["schema_version"] = 2
             return bundle
         manifest = {
+            "schema_version": 2,
             "worldkit_version": "0.1.0",
             "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "area": _area_dict(aoi),
@@ -74,6 +75,32 @@ class WorldBundle:
         self.manifest["layers"][name] = info
         if attribution not in self.manifest["attribution"]:
             self.manifest["attribution"].append(attribution)
+
+    def ensure_fresh_imagery_target(self) -> None:
+        """Reject output paths that could retain or mix prior imagery.
+
+        Imagery providers stage a complete tile tree and then rename it into
+        place. Reusing an existing tree would defeat that atomic handoff and
+        could preserve legacy content in an otherwise new benchmark bundle.
+        """
+        layers = self.manifest.get("layers", {})
+        unexpected_layers = set(layers) - {"osm"}
+        unexpected_attribution = set(self.manifest.get("attribution", [])) - {
+            OSM_ATTRIBUTION
+        }
+        allowed_artifacts = {MANIFEST_NAME}
+        if "osm" in layers:
+            allowed_artifacts.add("osm")
+        if (self.root / MANIFEST_NAME).exists():
+            allowed_artifacts.add("preview.html")
+        unexpected_artifacts = [
+            path for path in self.root.iterdir() if path.name not in allowed_artifacts
+        ]
+        if unexpected_layers or unexpected_attribution or unexpected_artifacts:
+            raise RuntimeError(
+                "output already contains data from an earlier or interrupted bundle; "
+                "choose a new --out directory so the 2D benchmark cannot mix sources"
+            )
 
     def write_osm_layers(self, layers: dict[str, dict[str, Any]]) -> dict[str, int]:
         osm_dir = self.root / "osm"

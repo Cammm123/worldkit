@@ -8,12 +8,16 @@ ArcGIS ``exportImage`` and stored in the bundle's regular XYZ layout.
 from __future__ import annotations
 
 import logging
+import hashlib
+import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from worldkit.area import BBox
 from worldkit.bundle import WorldBundle
@@ -31,6 +35,7 @@ NAIP_PUBLIC_DOMAIN_URL = (
     "usgs-eros-archive-aerial-photography-national-agriculture-imagery-program-naip"
 )
 MAX_TILES_DEFAULT = 4096
+NAIP_SERVICE_GSD_M = 0.3
 
 # Published extent of the CONUS service.  Keep this check client-side so a
 # request outside coverage cannot silently produce a bundle of blank tiles.
@@ -50,7 +55,8 @@ def download_naip_imagery(
     workers: int = 8,
     session: requests.Session | None = None,
 ) -> dict[str, Any]:
-    """Download current USDA NAIP imagery as aligned local XYZ JPEG tiles."""
+    """Download current USDA NAIP imagery as aligned lossless XYZ PNG tiles."""
+    bundle.ensure_fresh_imagery_target()
     bbox = bundle.aoi.bbox
     if not _within_conus(bbox):
         raise RuntimeError(
@@ -65,48 +71,47 @@ def download_naip_imagery(
             "lower --zoom, shrink the area, or raise --max-tiles"
         )
 
-    current = bundle.manifest["layers"].get("imagery2d")
-    if current and current.get("provider_id") != "usda-naip":
-        raise RuntimeError(
-            "bundle already contains 2D imagery from another provider; "
-            "choose a new output directory before fetching NAIP"
-        )
-
-    sess = session or requests.Session()
+    sess = session or _retrying_session()
     capture_dates = _query_capture_dates(sess, bbox)
-    out_dir = bundle.root / "imagery2d"
-    out_dir.mkdir(exist_ok=True)
+    target = bundle.root / "imagery2d"
+    with tempfile.TemporaryDirectory(prefix=".worldkit-naip-", dir=bundle.root) as tmp:
+        out_dir = Path(tmp) / "imagery2d"
+        out_dir.mkdir()
 
-    results = {"downloaded": 0, "failed": 0, "bytes": 0}
-    jobs = list(tile_math.tiles_for_bbox(bbox, zoom))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {
-            pool.submit(_fetch_tile, sess, z, x, y, out_dir): (z, x, y)
-            for z, x, y in jobs
-        }
-        for future in as_completed(futures):
-            size = future.result()
-            if size is None:
-                results["failed"] += 1
-            else:
-                results["downloaded"] += 1
-                results["bytes"] += size
+        results = {"downloaded": 0, "failed": 0, "bytes": 0}
+        jobs = list(tile_math.tiles_for_bbox(bbox, zoom))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(_fetch_tile, sess, z, x, y, out_dir): (z, x, y)
+                for z, x, y in jobs
+            }
+            for future in as_completed(futures):
+                size = future.result()
+                if size is None:
+                    results["failed"] += 1
+                else:
+                    results["downloaded"] += 1
+                    results["bytes"] += size
 
-    if results["failed"]:
-        raise RuntimeError(
-            f"USDA NAIP failed to return {results['failed']} of {total} tiles; "
-            "the partial download was left in imagery2d/ for retry"
-        )
+        if results["failed"]:
+            raise RuntimeError(
+                f"USDA NAIP failed to return {results['failed']} of {total} tiles; "
+                "no partial imagery was installed"
+            )
+
+        content_sha256 = _tree_sha256(out_dir)
+        out_dir.replace(target)
 
     info = {
         "path": "imagery2d/",
         "scheme": "xyz",
         "zoom": zoom,
-        "extension": "jpg",
+        "extension": "png",
         "tile_size": 256,
         "meters_per_pixel": round(
             tile_math.meters_per_pixel(bbox.center[0], zoom), 3
         ),
+        "native_gsd_m": NAIP_SERVICE_GSD_M,
         "tiles": results["downloaded"],
         "failed": 0,
         "bytes": results["bytes"],
@@ -117,6 +122,8 @@ def download_naip_imagery(
         "license": "U.S. public domain",
         "redistributable": True,
         "provider_terms": NAIP_PUBLIC_DOMAIN_URL,
+        "attribution": NAIP_ATTRIBUTION,
+        "content_sha256": content_sha256,
     }
     bundle.add_layer("imagery2d", info, NAIP_ATTRIBUTION)
     log.info(
@@ -127,6 +134,32 @@ def download_naip_imagery(
         f"; captured {', '.join(capture_dates)}" if capture_dates else "",
     )
     return info
+
+
+def _tree_sha256(root: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(item for item in root.rglob("*") if item.is_file()):
+        digest.update(path.relative_to(root).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _retrying_session() -> requests.Session:
+    retry = Retry(
+        total=3,
+        connect=3,
+        read=3,
+        status=3,
+        backoff_factor=0.5,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=frozenset({"GET"}),
+        respect_retry_after_header=True,
+    )
+    session = requests.Session()
+    session.headers["User-Agent"] = "worldkit/0.1 NAIP benchmark imagery"
+    session.mount("https://", HTTPAdapter(max_retries=retry))
+    return session
 
 
 def _within_conus(bbox: BBox) -> bool:
@@ -174,7 +207,7 @@ def _fetch_tile(
     y: int,
     out_dir: Path,
 ) -> int | None:
-    path = out_dir / str(zoom) / str(x) / f"{y}.jpg"
+    path = out_dir / str(zoom) / str(x) / f"{y}.png"
     if path.exists():
         return path.stat().st_size
 
@@ -188,17 +221,16 @@ def _fetch_tile(
                 "bboxSR": "4326",
                 "imageSR": "3857",
                 "size": "256,256",
-                "format": "jpg",
+                "format": "png24",
                 "interpolation": "RSP_BilinearInterpolation",
-                "compressionQuality": "90",
             },
             timeout=60,
         )
         response.raise_for_status()
         if not response.headers.get("Content-Type", "").lower().startswith("image/"):
             raise requests.RequestException("service returned a non-image response")
-        if not response.content.startswith(b"\xff\xd8"):
-            raise requests.RequestException("service response is not a JPEG")
+        if not response.content.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise requests.RequestException("service response is not a PNG")
     except requests.RequestException as error:
         log.warning("NAIP tile %d/%d/%d failed: %s", zoom, x, y, error)
         return None
