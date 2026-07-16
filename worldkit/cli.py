@@ -55,13 +55,17 @@ def main(argv: list[str] | None = None) -> int:
     fetch.add_argument(
         "--bbox", default=None, help="explicit 'west,south,east,north' (skips geocoding)"
     )
-    fetch.add_argument("--zoom", type=int, default=17, help="2d tile zoom (default 17)")
+    fetch.add_argument(
+        "--zoom", type=int, default=18,
+        help="2d tile zoom (default 18, ~0.5 m/px)",
+    )
     fetch.add_argument("--max-tiles", type=int, default=None, help="2d tile budget")
     fetch.add_argument(
         "--imagery-source",
         choices=["cesium", "naip"],
         default="cesium",
-        help="2d imagery provider: cesium (token required) or public-domain naip",
+        help="2d imagery provider (default cesium; use naip for free/"
+        "redistributable US-only bundles that need no ion token)",
     )
     fetch.add_argument(
         "--api-key", default=None,

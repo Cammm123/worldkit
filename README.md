@@ -44,10 +44,15 @@ worldkit fetch "California City, CA" \
     --center 35.12255,-117.967083 --radius 1.5km \
     --out bundles/california_city
 
-# 2. Plane above the city: add public-domain NAIP aerial tiles (~1 m/px at z17)
+# 2a. Best quality (default): add Cesium ion aerial tiles at z18 (~0.5 m/px)
+CESIUM_ION_TOKEN=... worldkit fetch "California City, CA" \
+    --center 35.12255,-117.967083 --radius 1.5km --mode 2d \
+    --out bundles/california_city
+
+# 2b. Alternative for free / no-token / redistributable bundles (US only):
 worldkit fetch "California City, CA" \
     --center 35.12255,-117.967083 --radius 1.5km \
-    --mode 2d --imagery-source naip --zoom 17 \
+    --mode 2d --imagery-source naip \
     --out bundles/california_city
 
 # 3. Robot dog in the city: provision streamed Google 3D tiles
@@ -86,44 +91,53 @@ bundles/california_city/
 
 ## 2D aerial imagery
 
-worldkit ships two providers for `--mode 2d`. Pick based on where your area
-is and what you're willing to trade for quality.
+worldkit ships two providers for `--mode 2d`. Default is Cesium ion at z18 for
+the sharpest global imagery; NAIP is the free escape hatch for US-only work.
 
 | Source | Cost | Coverage | Redistributable |
 |---|---|---|---|
+| `cesium` (default) | paid Cesium ion plan | Worldwide | No |
 | `naip` | free — no key | Continental US only | Yes — U.S. public domain |
-| `cesium` | paid Cesium ion plan | Worldwide | No |
+
+### Cesium ion — default, worldwide
+
+`--imagery-source cesium` (the default) fetches Bing / provider mosaics
+through a Cesium ion token (`CESIUM_ION_TOKEN` or `--ion-token`). The default
+zoom of 18 gives ~0.5 m/px — noticeably sharper than z17 and enough resolution
+for low-altitude flight or ground-vehicle perception. Bump to `--zoom 19`
+(~0.25 m/px) for even sharper imagery at 16x the tile count; drop to
+`--zoom 17` (~1 m/px) if you're bandwidth-constrained.
+
+Trade-offs:
+
+- **Needs an ion token.** Sign up at ion.cesium.com and generate a token
+  with `assets:read` scope covering all assets.
+- **Non-redistributable.** Cesium imagery stays subject to your ion plan's
+  terms; bundles are marked `"redistributable": false` in the manifest, and
+  each recipient needs their own key.
+- **Global coverage, but quality varies.** Urban and developed areas have
+  z18–z19 tiles. Remote/rural regions may only reach z16–z17; the fetch
+  will hard-error if the requested zoom isn't baked for that area, so you
+  can retry lower.
 
 ### NAIP — free, U.S. only
 
 `--imagery-source naip` requests the latest USDA National Agriculture Imagery
 Program mosaic from USDA's public ImageServer, converts it to aligned local
 Web Mercator XYZ tiles, and records every acquisition date intersecting the
-area in `manifest.json`. Zoom 17 is roughly 1 m/px at California City; zoom
-18 is roughly 0.5 m/px and produces about four times as many tiles.
+area in `manifest.json`. Because NAIP is public domain, bundles built with
+it are freely shareable with USDA attribution.
 
-Trade-offs before you pick it:
+Use NAIP when:
 
-- **U.S. only.** worldkit refuses to fetch outside the published continental
-  US extent — pick Cesium for anything else.
-- **Refresh cadence.** Each state is re-flown every two to three years; the
-  sensor world is the last NAIP survey, not last week's imagery.
-- **Resolution ceiling.** ~1 m/px at z17 is fine for high-altitude flight
-  planning; below a few hundred feet you'll want Cesium (or 3D tiles).
+- **You don't have an ion token** — NAIP needs no credentials.
+- **You need to redistribute the bundle** — publish as a benchmark, share
+  with a team, use in a paper. Cesium bundles you can't share.
+- **You're doing US agricultural / rural work** — NAIP's leaf-on summer
+  captures with known dates are often better than Bing for vegetation.
 
-Because NAIP is public domain, bundles built with it are freely shareable
-with USDA attribution.
-
-### Cesium ion — paid, worldwide
-
-`--imagery-source cesium` fetches Bing / provider mosaics through a Cesium
-ion token (`CESIUM_ION_TOKEN` or `--ion-token`). Use it when NAIP has no
-coverage — anywhere outside the continental US — or when you need higher
-resolution or more recent imagery than the NAIP cadence provides.
-
-Cesium imagery stays subject to your ion plan's terms; bundles are marked
-`"redistributable": false` in the manifest, and each user brings their own
-key.
+Limits: US only (worldkit refuses areas outside CONUS), 2-3 year refresh
+cadence per state, and the resolution ceiling is roughly 1 m/px at z17.
 
 ## 3D streaming
 
