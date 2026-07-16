@@ -9,12 +9,14 @@ Auth: CESIUM_ION_TOKEN environment variable or explicit ``token=``.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import random
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import requests
 
@@ -72,6 +74,22 @@ def download_2d_imagery(
                 results["downloaded"] += 1
                 results["bytes"] += size
 
+    if results["failed"] or results["downloaded"] == 0:
+        raise RuntimeError(
+            f"ion asset {asset_id} failed to return "
+            f"{results['failed'] or total} of {total} tiles; "
+            "the partial download was left in imagery2d/ for retry. "
+            "Common causes: asset pyramid capped below requested zoom, "
+            "or asset lacks coverage for this area"
+        )
+
+    if _all_tiles_identical(out_dir, source["extension"]):
+        log.warning(
+            "all %d downloaded tiles are byte-identical — likely a nodata "
+            "placeholder; ion asset %d may not cover this area at z%d",
+            results["downloaded"], asset_id, zoom,
+        )
+
     info = {
         "path": "imagery2d/",
         "scheme": "xyz",
@@ -112,6 +130,8 @@ def _resolve_endpoint(
     external = endpoint.get("externalType")
     if external == "BING":
         return _resolve_bing(sess, endpoint, asset_id)
+    if external == "GOOGLE_2D_MAPS":
+        return _resolve_google_2d(endpoint, asset_id)
     if external:
         raise RuntimeError(f"unsupported external imagery provider: {external}")
 
@@ -152,6 +172,35 @@ def _resolve_bing(
         "extension": "jpg",
         "attribution": "Imagery (c) Microsoft (Bing Maps) via Cesium ion",
     }
+
+
+def _resolve_google_2d(
+    endpoint: dict[str, Any], asset_id: int
+) -> dict[str, Any]:
+    """Cesium ion proxies Google's Map Tiles API; session + key ride as query params."""
+    options = endpoint["options"]
+    base = options["url"].rstrip("/")
+    params = urlencode({"session": options["session"], "key": options["key"]})
+    template = f"{base}/v1/2dtiles/{{z}}/{{x}}/{{y}}?{params}"
+    image_format = options.get("imageFormat", "jpeg").lower()
+    extension = "jpg" if image_format in ("jpg", "jpeg") else image_format
+    return {
+        "name": f"google-2d-via-ion-{asset_id}",
+        "template": template,
+        "headers": {},
+        "subdomains": [""],
+        "extension": extension,
+        "attribution": f"Imagery (c) Google via Cesium ion asset {asset_id}",
+    }
+
+
+def _all_tiles_identical(out_dir: Path, extension: str) -> bool:
+    """True if every tile on disk has the same bytes (nodata placeholder)."""
+    tiles = list(out_dir.rglob(f"*.{extension}"))
+    if len(tiles) < 2:
+        return False
+    first = hashlib.md5(tiles[0].read_bytes()).hexdigest()
+    return all(hashlib.md5(t.read_bytes()).hexdigest() == first for t in tiles[1:])
 
 
 def _fetch_tile(
