@@ -1,204 +1,234 @@
 # worldkit
 
-Build a self-contained **world bundle** for any city: OpenStreetMap vectors
-plus, depending on your platform's altitude and memory budget, either **2D
-aerial imagery** (public-domain USDA NAIP in the continental US, or Cesium
-ion) or a **regional 3D photorealistic cache**
-(Google Map Tiles API, Photorealistic 3D Tiles).
+Build a reproducible 2D simulation bundle for an area of interest:
 
-| Your agent | Mode | Imagery source | Why |
-|---|---|---|---|
-| Quadruped / ground robot | `3d` | Google Photorealistic 3D Tiles (**streamed**) | needs building geometry at street level |
-| Fixed-wing / high-altitude drone | `2d` | USDA NAIP or Cesium ion aerial tiles | at 1500 ft, 3D meshes waste memory |
-| Planner / prior-only pipelines | `osm` | none | vectors are enough |
+- OpenStreetMap vectors for semantic priors such as roads, buildings,
+  aeroways, water, land use, barriers, power features, and points of interest.
+- Persisted natural-color aerial imagery aligned to Web Mercator XYZ tiles.
 
-Google's terms allow the 3D mesh to be *live-streamed for visualization
-only* — no bulk download, no offline bundles. Mode `3d` therefore
-provisions a streaming session (config, viewer, caching proxy) instead of
-storing tiles; see "3D streaming" below.
+The default imagery policy is NOAA-first. Worldkit looks for a qualifying NOAA
+Digital Coast mission that covers the complete area. If discovery, coverage, or
+tile production fails, it discards the NOAA staging output and builds the entire
+imagery layer from USDA NAIP instead. A finished bundle never mixes providers.
 
-Every mode always includes the OSM vector layers (buildings, roads, aeroways,
-water, landuse, barriers, power, POIs) — those are the semantic priors an
-agentic navigation stack reasons over; the imagery is the world it perceives.
+No credentials are required.
 
 ## Install
 
+From this repository:
+
 ```bash
-pip install -e .            # from this directory; only dependency is requests
+python -m pip install -e .
 ```
 
-## Credentials
-
-| Mode | Env var | Where to get it |
-|---|---|---|
-| `osm` | — | none needed |
-| `2d --imagery-source naip` | — | none needed (continental US only) |
-| `2d --imagery-source cesium` | `CESIUM_ION_TOKEN` | ion.cesium.com → Access Tokens |
-| `3d`  | `GOOGLE_MAPS_API_KEY` | Google Cloud console, enable **Map Tiles API** |
-
-## Quick start — California City
+For development:
 
 ```bash
-# 1. Vectors only, mission-sized area around the town center (no keys)
+python -m pip install -e '.[dev]'
+pytest
+```
+
+The core install includes the raster dependencies needed for both imagery
+sources.
+
+## Quick start
+
+Build a coastal benchmark where high-resolution NOAA coverage is expected:
+
+```bash
+worldkit fetch "Long Beach, CA" \
+    --center 33.7701,-118.1937 --radius 1.5km \
+    --out bundles/long_beach
+```
+
+Build an inland benchmark. The same default command automatically uses NAIP if
+NOAA has no mission covering the complete area:
+
+```bash
 worldkit fetch "California City, CA" \
     --center 35.12255,-117.967083 --radius 1.5km \
     --out bundles/california_city
-
-# 2a. Best quality (default): add Cesium ion aerial tiles at z18 (~0.5 m/px)
-CESIUM_ION_TOKEN=... worldkit fetch "California City, CA" \
-    --center 35.12255,-117.967083 --radius 1.5km --mode 2d \
-    --out bundles/california_city
-
-# 2b. Alternative for free / no-token / redistributable bundles (US only):
-worldkit fetch "California City, CA" \
-    --center 35.12255,-117.967083 --radius 1.5km \
-    --mode 2d --imagery-source naip \
-    --out bundles/california_city
-
-# 3. Robot dog in the city: provision streamed Google 3D tiles
-GOOGLE_MAPS_API_KEY=... worldkit fetch "California City, CA" \
-    --center 35.12255,-117.967083 --radius 1.5km --mode 3d \
-    --out bundles/california_city
 ```
 
-Launch the interactive 2D simulator to inspect the imagery, toggle vector
-layers, adjust imagery opacity, and fly a marker over the bundle with WASD:
+Inspect the recorded source, resolution, capture information, and fallback
+provenance:
 
 ```bash
-worldkit simulate bundles/california_city
+worldkit info bundles/long_beach
 ```
 
-You can also open `preview.html` directly. Inspect `manifest.json` (or
-`worldkit info <bundle>`) for bbox, ENU origin, layer inventory, imagery
-capture dates, and required attribution.
+Open the interactive simulator:
 
-Without `--radius`, the geocoded administrative boundary is used — for
-California City that is ~46 x 29 km (third-largest city in California by
-land area), so prefer an explicit radius or `--bbox` for mission areas.
+```bash
+worldkit simulate bundles/long_beach
+```
+
+Add `--no-open` if a browser should not be opened, or `--port 8010` to choose
+the HTTP preview port.
+
+## Fetch command
+
+```text
+worldkit fetch PLACE
+    [--bbox WEST,SOUTH,EAST,NORTH]
+    [--center LAT,LON --radius DISTANCE]
+    [--imagery-source auto|noaa|naip]
+    [--zoom Z]
+    [--max-tiles N]
+    [--out DIRECTORY]
+```
+
+`PLACE` is geocoded when `--bbox` is absent. With an explicit bounding box it
+is still used as the bundle's display name. A radius accepts values such as
+`800m` or `1.5km`. Prefer a mission-sized radius or bounding box: a city's
+administrative boundary can be far larger than the intended test area.
+
+Imagery selection:
+
+| Value | Behavior |
+|---|---|
+| `auto` | Default. Require complete NOAA coverage; otherwise use NAIP for the complete area. |
+| `noaa` | Require NOAA and fail clearly if no qualifying mission covers the complete area. |
+| `naip` | Bypass NOAA and use NAIP directly; the default is z19. |
+
+`--zoom` overrides source-derived selection. If it is omitted, NOAA uses the
+mission's native ground sample distance and NAIP uses z19. An explicit zoom is
+also honored if the default policy falls back to NAIP.
+
+`--max-tiles` sets a hard tile-count ceiling. This is useful when experimenting
+with a larger area or a finer zoom; each additional zoom level requires roughly
+four times as many tiles for the same footprint.
+
+## Resolution and image quality
+
+For NOAA, zoom is derived from native ground sample distance rather than fixed.
+At latitude `lat`, Web Mercator ground resolution is approximately:
+
+```text
+meters_per_pixel = 156543.03392 * cos(lat) / 2^zoom
+```
+
+Worldkit chooses the first zoom whose ground resolution preserves the mission's
+native pixel spacing. For example, a 0.25 m mission around Long Beach maps to
+z19 at about 0.25 m/px. A 0.5 m mission normally maps to z18 in that region.
+
+Choosing a finer zoom than the native imagery does not reveal more scene
+detail. It resamples the same source pixels, increases storage and processing,
+and can make benchmark size misleading. For sim-to-real work, capture date,
+native GSD, orthorectification accuracy, season, shadows, and sensor appearance
+matter at least as much as the XYZ zoom number.
+
+Worldkit writes lossless PNG tiles. This avoids adding JPEG artifacts during
+reprojection and preserves transparent edge pixels where required.
+
+## NOAA Digital Coast
+
+Worldkit queries the [NOAA Data Access Viewer](https://coast.noaa.gov/digitalcoast/tools/dav.html)
+mission catalog, selects NOAA-provided natural-color imagery with at least three
+bands, verifies complete area coverage from its item footprints, and reads the
+source rasters referenced by NOAA's STAC metadata. The source files are
+reprojected into aligned XYZ PNG tiles.
+
+NOAA's [high-resolution imagery overview](https://coast.noaa.gov/digitalcoast/data/highresortho.html)
+describes products ranging roughly from 0.1 to 1 meter resolution. Coverage is
+coastal and non-contiguous rather than nationwide; the Data Access Viewer lists
+coastal areas of the contiguous United States, Alaska, Hawaii, and territories.
+The public [imagery raster and STAC index](https://coast.noaa.gov/htdata/raster1/)
+shows the available missions, geography, metadata, and item catalogs.
+
+The complete-area requirement matters for benchmark consistency. A mission
+that intersects only part of the requested bounding box is rejected. Under the
+default policy, worldkit then produces every imagery tile from NAIP. With
+`--imagery-source noaa`, the same condition is an error instead.
+
+## USDA NAIP fallback
+
+NAIP provides a stable conterminous-U.S. baseline when NOAA coverage is absent
+or unusable. Worldkit queries USDA's current mosaic, obtains acquisition dates
+for the requested area, and exports aligned PNG tiles at z19 by default. The
+service advertises approximately 0.3 m pixels, so z19 preserves that source
+detail across the conterminous United States; finer zooms mostly upsample it.
+
+NAIP resolution and acquisition year vary by state and campaign. Raising the
+zoom can be useful for alignment with another dataset, but it cannot add detail
+beyond the source GSD. Use `--zoom` only when the benchmark requires a specific
+tile grid.
+
+If the area is outside both usable NOAA coverage and the NAIP service extent,
+the fetch fails with the reasons from both attempts instead of producing an
+incomplete bundle.
+
+## Atomic output and provenance
+
+Imagery is rendered into a staging directory first. Worldkit promotes it to the
+bundle only after coverage checks and all requested tiles succeed. If NOAA
+fails, its staged files are removed before NAIP begins. This guarantees that
+the final `imagery2d/` tree has one source and a complete tile set.
+
+`manifest.json` records enough information to audit source selection, including:
+
+- the requested policy and selected provider;
+- whether fallback occurred and its reason;
+- mission or service identifiers and source URLs;
+- mission year, source timestamps, native GSD, chosen zoom, and meters per pixel;
+- tile count, byte count, content digest, attribution, and rights metadata.
+
+Use `worldkit info BUNDLE` to print the manifest without opening the simulator.
 
 ## Bundle layout
 
-```
-bundles/california_city/
-  manifest.json           # area, ENU origin, layers, attribution, provenance
-  osm/buildings.geojson   # + roads, aeroways, water, landuse, pois, ...
-  imagery2d/17/x/y.jpg    # web-mercator XYZ pyramid level   (mode 2d)
-  imagery3d/streaming.json  # how to stream the 3D world       (mode 3d)
-  imagery3d/view3d.html     # CesiumJS viewer (bring your own key)
-  imagery3d/cache/          # ephemeral proxy cache — never ship this
-  preview.html
-```
-
-## 2D aerial imagery
-
-worldkit ships two providers for `--mode 2d`. Default is Cesium ion at z18 for
-the sharpest global imagery; NAIP is the free escape hatch for US-only work.
-
-| Source | Cost | Coverage | Redistributable |
-|---|---|---|---|
-| `cesium` (default) | paid Cesium ion plan | Worldwide | No |
-| `naip` | free — no key | Continental US only | Yes — U.S. public domain |
-
-### Cesium ion — default, worldwide
-
-`--imagery-source cesium` (the default) fetches Bing / provider mosaics
-through a Cesium ion token (`CESIUM_ION_TOKEN` or `--ion-token`). The default
-zoom of 18 gives ~0.5 m/px — noticeably sharper than z17 and enough resolution
-for low-altitude flight or ground-vehicle perception. Bump to `--zoom 19`
-(~0.25 m/px) for even sharper imagery at 16x the tile count; drop to
-`--zoom 17` (~1 m/px) if you're bandwidth-constrained.
-
-Trade-offs:
-
-- **Needs an ion token.** Sign up at ion.cesium.com and generate a token
-  with `assets:read` scope covering all assets.
-- **Non-redistributable.** Cesium imagery stays subject to your ion plan's
-  terms; bundles are marked `"redistributable": false` in the manifest, and
-  each recipient needs their own key.
-- **Global coverage, but quality varies.** Urban and developed areas have
-  z18–z19 tiles. Remote/rural regions may only reach z16–z17; the fetch
-  will hard-error if the requested zoom isn't baked for that area, so you
-  can retry lower.
-
-### NAIP — free, U.S. only
-
-`--imagery-source naip` requests the latest USDA National Agriculture Imagery
-Program mosaic from USDA's public ImageServer, converts it to aligned local
-Web Mercator XYZ tiles, and records every acquisition date intersecting the
-area in `manifest.json`. Because NAIP is public domain, bundles built with
-it are freely shareable with USDA attribution.
-
-Use NAIP when:
-
-- **You don't have an ion token** — NAIP needs no credentials.
-- **You need to redistribute the bundle** — publish as a benchmark, share
-  with a team, use in a paper. Cesium bundles you can't share.
-- **You're doing US agricultural / rural work** — NAIP's leaf-on summer
-  captures with known dates are often better than Bing for vegetation.
-
-Limits: US only (worldkit refuses areas outside CONUS), 2-3 year refresh
-cadence per state, and the resolution ceiling is roughly 1 m/px at z17.
-
-## 3D streaming
-
-Mode `3d` stores **no Google content** in the bundle. It writes
-`streaming.json` (root tileset URL + auth contract) and `view3d.html`, and
-validates your key against the root tileset. At runtime you have two options:
-
-- **Direct**: point CesiumJS / `3d-tiles-renderer` (three.js) / Cesium for
-  Unreal-Unity-Omniverse at
-  `https://tile.googleapis.com/v1/3dtiles/root.json?key=$GOOGLE_MAPS_API_KEY`.
-  Open `view3d.html?key=...` for a quick look.
-- **Proxy**: `worldkit serve3d <bundle> --port 8787`, then point the engine at
-  `http://127.0.0.1:8787/v1/3dtiles/root.json` (no key in the URL). The proxy
-  injects your key and keeps a disk cache that honours each tile's
-  `Cache-Control` header — the performance caching Google's terms allow — so
-  repeated runs over the same city are fast and cheap. Entries expire
-  automatically; `imagery3d/cache/` is ephemeral and must not be shipped.
-
-Keep Google's on-screen attribution visible in whatever client you use
-(`view3d.html` and the Cesium engine plugins do this for you).
-
-## Python API
-
-```python
-from worldkit import geocode, fetch_osm, WorldBundle
-from worldkit.imagery import download_naip_imagery, provision_3d_streaming
-
-aoi = geocode("California City, CA", radius_m=1500, center=(35.12255, -117.967083))
-bundle = WorldBundle.create("bundles/california_city", aoi)
-bundle.write_osm_layers(fetch_osm(aoi.bbox))
-download_naip_imagery(bundle, zoom=17)  # or provision_3d_streaming(bundle)
-bundle.save()
+```text
+bundles/long_beach/
+  manifest.json              # area, ENU origin, layers, provenance, attribution
+  osm/
+    buildings.geojson
+    roads.geojson
+    aeroways.geojson
+    water.geojson
+    landuse.geojson
+    barriers.geojson
+    power.geojson
+    pois.geojson
+  imagery2d/
+    <zoom>/<x>/<y>.png       # persisted natural-color XYZ tiles
+  preview.html               # interactive map and coordinate inspector
 ```
 
-## Licensing / attribution
+The bundle contains plain files. Consumers can read the GeoJSON priors,
+manifest origin and bounding box, and `imagery2d/{z}/{x}/{y}.png` without
+importing worldkit at run time.
 
-Keys are always the *user's own* (`GOOGLE_MAPS_API_KEY` / `CESIUM_ION_TOKEN`,
-or `--api-key` / `--ion-token`); worldkit never embeds credentials in a
-bundle, and each user's provider agreement travels with their key.
+## Rights and attribution
 
-- **OSM layers are ODbL** — freely redistributable with attribution. Bundles
-  containing only `osm/` (mode `osm`) can be shared as benchmark artifacts.
-- **USDA NAIP imagery is U.S. public domain** and can be stored and shared.
-  worldkit retains USDA attribution plus capture dates in the manifest.
-- **Google 3D Tiles**: the [Map Tiles API policies](https://developers.google.com/maps/documentation/tile/policies)
-  restrict content to live-streamed visualization — no bulk pre-fetch,
-  offline bundles, redistribution, or severing the connection. worldkit
-  never stores the mesh: mode `3d` provisions streaming, and the `serve3d`
-  proxy caches only per each response's `Cache-Control` header (with a
-  `NOTICE.txt` marking the cache ephemeral). Bundles therefore stay
-  shareable — the Google content stays on Google's servers.
-- **Cesium ion / Bing imagery**: governed by your ion plan's terms; also
-  marked `"redistributable": false`.
+- OpenStreetMap data is available under the ODbL; follow the
+  [OpenStreetMap attribution guidance](https://www.openstreetmap.org/copyright).
+- The NOAA National Ocean Service says most NOAA information is public domain
+  unless specifically noted, requests NOAA credit, and prohibits implying
+  government endorsement. See its
+  [reuse and credit guidance](https://oceanservice.noaa.gov/about/faq.html).
+  Worldkit records the selected mission's own metadata and rights marker; those
+  mission-specific terms remain authoritative.
+- USDA's official NAIP dataset record identifies the imagery as
+  [U.S. Public Domain](https://agdatacommons.nal.usda.gov/articles/dataset/NAIP_Digital_Ortho_Photo_Image_Geospatial_Data_Presentation_Form_remote-sensing_image/24664908).
+  Worldkit retains USDA attribution and intersecting acquisition dates in the
+  manifest.
 
-Building features carry a `worldkit:height_m` estimate (explicit `height`
-tag, else `building:levels` x 3 m, else 4 m) so a fully-open 2.5D extruded
-world can be built from the OSM layer alone when photorealistic tiles are
-unavailable or their terms don't fit.
+Keep `manifest.json` with any distributed benchmark so recipients retain
+the source, capture, rights, and attribution record.
 
-## Consuming from WORLDS
+## Development checks
 
-A bundle is deliberately plain files: a WORLDS `custom_world` plugin (or the
-CityNav-style bake scripts) can read `osm/*.geojson` as priors and the
-imagery as the sensor world without importing worldkit at runtime.
+Run the full suite before submitting a change:
+
+```bash
+pytest
+```
+
+Useful command-surface checks:
+
+```bash
+worldkit --help
+worldkit fetch --help
+worldkit info --help
+worldkit simulate --help
+```

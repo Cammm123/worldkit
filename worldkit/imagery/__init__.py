@@ -1,12 +1,12 @@
-"""2D aerial imagery and streamed Google Photorealistic 3D Tiles."""
+"""Persisted NOAA-first benchmark imagery with a USDA NAIP fallback."""
 
-from worldkit.imagery.cesium2d import download_2d_imagery
-from worldkit.imagery.google3d import provision_3d_streaming, serve_3d_proxy
 from worldkit.imagery.naip import download_naip_imagery
+from worldkit.imagery.noaa import NoaaImageryUnavailable, download_noaa_imagery
+from worldkit.imagery.pipeline import fetch_imagery
 
 __all__ = [
-    "download_2d_imagery",
     "download_naip_imagery",
-    "provision_3d_streaming",
-    "serve_3d_proxy",
+    "download_noaa_imagery",
+    "fetch_imagery",
+    "NoaaImageryUnavailable",
 ]

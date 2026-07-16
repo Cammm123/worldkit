@@ -1,9 +1,8 @@
-"""worldkit — build self-contained geo world bundles for agentic navigation.
+"""Build reproducible 2D OSM + aerial-imagery worlds for navigation tests.
 
-Pick a city (or bbox), pull OpenStreetMap vectors, then optionally add
-2D aerial imagery (Cesium ion) for high-altitude agents or a regional
-3D Tiles cache (Google Photorealistic 3D Tiles) for ground/low-altitude
-agents. Everything lands in a bundle directory described by manifest.json.
+NOAA Digital Coast is the primary imagery source. USDA NAIP supplies a
+whole-area fallback when NOAA has no suitable natural-color coverage.
+Everything is persisted locally and described by ``manifest.json``.
 """
 
 from worldkit.area import AreaOfInterest, BBox, geocode

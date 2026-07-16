@@ -1,4 +1,4 @@
-"""Web-mercator tile math (XYZ scheme + Bing quadkeys)."""
+"""Web Mercator tile math for the XYZ scheme."""
 
 from __future__ import annotations
 
@@ -41,29 +41,19 @@ def count_tiles(bbox: BBox, zoom: int) -> int:
     return (x1 - x0 + 1) * (y1 - y0 + 1)
 
 
-def quadkey(x: int, y: int, zoom: int) -> str:
-    """Bing Maps quadkey for an XYZ tile."""
-    key = []
-    for level in range(zoom, 0, -1):
-        digit = 0
-        mask = 1 << (level - 1)
-        if x & mask:
-            digit += 1
-        if y & mask:
-            digit += 2
-        key.append(str(digit))
-    return "".join(key)
-
-
 def meters_per_pixel(lat: float, zoom: int, tile_size: int = 256) -> float:
     return (
         2 * math.pi * 6_378_137.0 * math.cos(math.radians(lat)) / (tile_size * 2**zoom)
     )
 
 
-def zoom_for_resolution(lat: float, target_m_per_px: float) -> int:
+def zoom_for_resolution(
+    lat: float, target_m_per_px: float, *, max_zoom: int = 24
+) -> int:
     """Smallest zoom whose resolution is at least as fine as the target."""
-    for zoom in range(1, 23):
+    if target_m_per_px <= 0:
+        raise ValueError("target resolution must be positive")
+    for zoom in range(1, max_zoom + 1):
         if meters_per_pixel(lat, zoom) <= target_m_per_px:
             return zoom
-    return 22
+    return max_zoom

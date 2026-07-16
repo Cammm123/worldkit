@@ -75,7 +75,8 @@ function init() {
   const baseLayers = {'OpenStreetMap streets': streets};
   if (imagery2d) {
     imagery = L.tileLayer('imagery2d/{z}/{x}/{y}.' + imagery2d.extension, {
-      minNativeZoom:imagery2d.zoom, maxNativeZoom:imagery2d.zoom, maxZoom:22,
+      minNativeZoom:imagery2d.zoom, maxNativeZoom:imagery2d.zoom,
+      maxZoom:imagery2d.display_max_zoom,
       bounds:bounds, noWrap:true, attribution:imagery2d.attribution
     });
     baseLayers[imagery2d.provider] = imagery;
@@ -120,7 +121,9 @@ function init() {
   const altitude = document.getElementById('altitude');
   const speed = document.getElementById('speed');
   const opacity = document.getElementById('opacity');
-  const source = imagery2d ? imagery2d.provider + dateText(imagery2d.capture_dates) : 'OSM vectors only';
+  const source = imagery2d
+    ? imagery2d.provider + dateText(imagery2d.capture_dates)
+    : 'OSM vectors only';
   document.getElementById('source').textContent = source;
   document.getElementById('gsd').textContent = imagery2d ? imagery2d.meters_per_pixel + ' m/px' : 'n/a';
 
@@ -204,15 +207,21 @@ def write_preview(bundle: WorldBundle) -> Path:
     if imagery:
         imagery_config = {
             "zoom": imagery["zoom"],
-            "extension": imagery["extension"],
             "meters_per_pixel": imagery["meters_per_pixel"],
             "provider": imagery["provider"],
             "capture_dates": imagery.get("capture_dates", []),
-            "attribution": next(
-                (item for item in bundle.manifest["attribution"] if "imagery" in item.lower()),
+            "attribution": imagery.get("attribution")
+            or next(
+                (
+                    item
+                    for item in bundle.manifest["attribution"]
+                    if "imagery" in item.lower()
+                ),
                 imagery["provider"],
             ),
         }
+        imagery_config["extension"] = imagery["extension"]
+        imagery_config["display_max_zoom"] = max(22, imagery["zoom"])
     page = (
         _TEMPLATE.replace("__NAME__", html.escape(bundle.aoi.name.split(",")[0]))
         .replace("__BBOX__", _script_json(bundle.aoi.bbox.as_list()))

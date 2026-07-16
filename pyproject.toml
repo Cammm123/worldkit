@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "worldkit"
 version = "0.1.0"
-description = "Pull OSM vectors plus 2D (Cesium ion) or 3D (Google Photorealistic 3D Tiles) imagery for any city into a self-contained world bundle for agentic navigation."
+description = "Build reproducible 2D OSM worlds with NOAA imagery and an automatic NAIP fallback."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "WORLDS Project" }]
-dependencies = ["requests>=2.28"]
+dependencies = ["requests>=2.28", "numpy>=1.24", "rasterio>=1.3"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
