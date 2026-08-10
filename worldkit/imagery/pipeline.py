@@ -10,12 +10,16 @@ from typing import Any
 import requests
 
 from worldkit.bundle import WorldBundle
+from worldkit.imagery.county import download_county_imagery
 from worldkit.imagery.naip import MAX_TILES_DEFAULT, download_naip_imagery
 from worldkit.imagery.noaa import NoaaImageryUnavailable, download_noaa_imagery
 
 log = logging.getLogger(__name__)
 
-SOURCES = {"auto", "noaa", "naip"}
+# ``county`` is opt-in rather than part of ``auto``: county flights are older
+# than NAIP and carry unresolved licence terms, so selecting one is a decision
+# the caller makes deliberately.
+SOURCES = {"auto", "noaa", "naip", "county"}
 
 
 def fetch_imagery(
@@ -23,6 +27,7 @@ def fetch_imagery(
     *,
     source: str = "auto",
     zoom: int | None = None,
+    service_id: str | None = None,
     max_tiles: int = MAX_TILES_DEFAULT,
     workers: int = 4,
     session: requests.Session | None = None,
@@ -31,15 +36,33 @@ def fetch_imagery(
 
     ``auto`` attempts NOAA first. Only NOAA availability failures trigger
     NAIP; invalid arguments, provider conflicts, and tile-budget errors remain
-    visible to the caller.
+    visible to the caller. ``county`` never participates in fallback in either
+    direction, so a county bundle is always an explicit choice.
     """
     if source not in SOURCES:
-        raise ValueError(f"unknown imagery source {source!r}; expected auto, noaa, or naip")
+        expected = ", ".join(sorted(SOURCES))
+        raise ValueError(f"unknown imagery source {source!r}; expected {expected}")
     if zoom is not None and zoom < 0:
         raise ValueError("zoom must be non-negative")
 
     bundle.ensure_fresh_imagery_target()
     fallback_reason: str | None = None
+
+    if source == "county":
+        info = download_county_imagery(
+            bundle,
+            zoom=zoom,
+            service_id=service_id,
+            max_tiles=max_tiles,
+            workers=workers,
+            session=session,
+        )
+        return _record_selection(
+            bundle,
+            info,
+            requested_source=source,
+            fallback_used=False,
+        )
 
     if source in {"auto", "noaa"}:
         layers_before = copy.deepcopy(bundle.manifest.get("layers", {}))
@@ -74,11 +97,12 @@ def fetch_imagery(
                 fallback_used=False,
             )
 
-    naip_zoom = 19 if zoom is None else zoom
+    # zoom=None lets NAIP derive the zoom from its own scene GSD rather than
+    # pinning a fixed level that upsamples the source outside buy-up states.
     try:
         info = download_naip_imagery(
             bundle,
-            zoom=naip_zoom,
+            zoom=zoom,
             max_tiles=max_tiles,
             workers=workers,
             session=session,
@@ -107,13 +131,24 @@ def _record_selection(
     fallback_used: bool,
     fallback_reason: str | None = None,
 ) -> dict[str, Any]:
+    provider_id = info.get("provider_id", "")
+    if provider_id.startswith("county-"):
+        selected = "county"
+    elif provider_id == "usda-naip":
+        selected = "naip"
+    else:
+        selected = "noaa"
+    requested_provider = {
+        "auto": "NOAA Digital Coast",
+        "noaa": "NOAA Digital Coast",
+        "naip": "USDA NAIP",
+        "county": "county imagery",
+    }[requested_source]
     info.update(
         {
             "requested_source": requested_source,
-            "selected_source": "naip" if info.get("provider_id") == "usda-naip" else "noaa",
-            "requested_provider": "NOAA Digital Coast"
-            if requested_source in {"auto", "noaa"}
-            else "USDA NAIP",
+            "selected_source": selected,
+            "requested_provider": requested_provider,
             "actual_provider": info["provider"],
             "fallback_used": fallback_used,
         }
