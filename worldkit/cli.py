@@ -61,6 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     simulate.add_argument(
         "--no-open", action="store_true", help="serve without opening a browser"
     )
+    simulate.add_argument(
+        "--label",
+        action="store_true",
+        help="open manual point-labeling mode and save labels.geojson in the bundle",
+    )
 
     args = parser.parse_args(argv)
     if args.command == "info":
@@ -68,7 +73,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "simulate":
         from worldkit.preview import serve_simulator
 
-        serve_simulator(args.bundle, port=args.port, open_browser=not args.no_open)
+        serve_simulator(
+            args.bundle,
+            port=args.port,
+            open_browser=not args.no_open,
+            label_mode=args.label,
+        )
         return 0
     return _cmd_fetch(args)
 

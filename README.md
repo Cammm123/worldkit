@@ -66,6 +66,23 @@ worldkit simulate bundles/long_beach
 Add `--no-open` if a browser should not be opened, or `--port 8010` to choose
 the HTTP preview port.
 
+To label features manually against the aerial imagery and OSM overlays, open
+the same viewer in labeling mode:
+
+```bash
+worldkit simulate bundles/long_beach --label
+```
+
+Click a feature, enter only the attributes you have verified, and save. Labels
+are written as GeoJSON points to `labels.geojson` in the bundle. The page also
+offers a download button for a portable backup. Existing labels are loaded when
+labeling mode starts; clicking a label edits it. The labeling UI suggests useful
+categories but never assigns a category or visual attribute automatically.
+An optional referring instruction can be attached for downstream benchmark
+tooling; worldkit records it verbatim and does not synthesize one.
+At zoom 17 and closer, a toggleable `street names` overlay labels named roads
+directly from the bundle's OSM data while aerial imagery remains visible.
+
 ## Fetch command
 
 ```text
@@ -192,6 +209,7 @@ bundles/long_beach/
   imagery2d/
     <zoom>/<x>/<y>.png       # persisted natural-color XYZ tiles
   preview.html               # interactive map and coordinate inspector
+  labels.geojson             # optional user-authored point labels
 ```
 
 The bundle contains plain files. Consumers can read the GeoJSON priors,
