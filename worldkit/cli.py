@@ -40,14 +40,23 @@ def main(argv: list[str] | None = None) -> int:
         "--zoom",
         type=int,
         default=None,
-        help="override imagery zoom (default: NOAA native resolution; NAIP z19)",
+        help="override imagery zoom (default: each source's native resolution)",
     )
     fetch.add_argument("--max-tiles", type=int, default=None, help="imagery tile budget")
     fetch.add_argument(
         "--imagery-source",
-        choices=["auto", "noaa", "naip"],
+        choices=["auto", "noaa", "naip", "county"],
         default="auto",
-        help="auto: NOAA with NAIP fallback (default); noaa: require NOAA; naip: require NAIP",
+        help=(
+            "auto: NOAA with NAIP fallback (default); noaa: require NOAA; "
+            "naip: require NAIP; county: require a registered county flight "
+            "(finer than NAIP, older, licence usually unstated)"
+        ),
+    )
+    fetch.add_argument(
+        "--county-service",
+        default=None,
+        help="pin a specific county service id, e.g. kern-2016 (with --imagery-source county)",
     )
 
     info = sub.add_parser("info", help="summarise an existing bundle")
@@ -61,6 +70,11 @@ def main(argv: list[str] | None = None) -> int:
     simulate.add_argument(
         "--no-open", action="store_true", help="serve without opening a browser"
     )
+    simulate.add_argument(
+        "--label",
+        action="store_true",
+        help="open manual point-labeling mode and save labels.geojson in the bundle",
+    )
 
     args = parser.parse_args(argv)
     if args.command == "info":
@@ -68,7 +82,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "simulate":
         from worldkit.preview import serve_simulator
 
-        serve_simulator(args.bundle, port=args.port, open_browser=not args.no_open)
+        serve_simulator(
+            args.bundle,
+            port=args.port,
+            open_browser=not args.no_open,
+            label_mode=args.label,
+        )
         return 0
     return _cmd_fetch(args)
 
@@ -109,8 +128,10 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
 
     kwargs: dict[str, object] = {
         "source": args.imagery_source,
-        "zoom": _default_zoom(args.imagery_source, args.zoom),
+        "zoom": args.zoom,
     }
+    if getattr(args, "county_service", None):
+        kwargs["service_id"] = args.county_service
     if args.max_tiles is not None:
         kwargs["max_tiles"] = args.max_tiles
     layer_info = fetch_imagery(bundle, **kwargs)
@@ -123,6 +144,11 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
     if layer_info.get("fallback_used"):
         print(
             "  imagery fallback: NOAA unavailable; used USDA NAIP for the whole AOI",
+            file=sys.stderr,
+        )
+    if layer_info.get("redistributable") is False:
+        print(
+            f"  imagery rights: {layer_info['rights_note']}",
             file=sys.stderr,
         )
 
@@ -149,12 +175,6 @@ def _parse_radius(text: str) -> float:
 def _parse_center(text: str) -> tuple[float, float]:
     lat, lon = (float(v) for v in text.split(","))
     return lat, lon
-
-
-def _default_zoom(source: str, requested: int | None) -> int | None:
-    if requested is not None:
-        return requested
-    return 19 if source == "naip" else None
 
 
 if __name__ == "__main__":

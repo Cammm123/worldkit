@@ -67,7 +67,9 @@ def test_auto_falls_back_whole_aoi_to_naip_with_provenance(tmp_path, monkeypatch
 
     info = pipeline.fetch_imagery(bundle)
 
-    assert calls == ["noaa", ("naip", 19)]
+    # No zoom was requested, so the pipeline must defer to NAIP's own
+    # GSD-derived choice rather than pinning a level that may upsample.
+    assert calls == ["noaa", ("naip", None)]
     assert info["selected_source"] == "naip"
     assert info["fallback_used"] is True
     assert info["fallback_from"] == "NOAA Digital Coast"

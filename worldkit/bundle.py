@@ -7,6 +7,7 @@ Layout::
       osm/<layer>.geojson    # vector layers (buildings, roads, ...)
       imagery2d/<z>/<x>/<y>.png                 # NOAA or NAIP imagery
       preview.html                              # interactive 2D simulator
+      labels.geojson                            # optional manual point labels
 """
 
 from __future__ import annotations
@@ -93,6 +94,7 @@ class WorldBundle:
             allowed_artifacts.add("osm")
         if (self.root / MANIFEST_NAME).exists():
             allowed_artifacts.add("preview.html")
+            allowed_artifacts.add("labels.geojson")
         unexpected_artifacts = [
             path for path in self.root.iterdir() if path.name not in allowed_artifacts
         ]

@@ -17,6 +17,10 @@ class FakeResponse:
 
 
 class FakeSession:
+    # Scene names mirror the live service, which encodes source GSD in
+    # centimetres: 060 is the 0.6 m product NAIP flies outside buy-up states.
+    scene_names = ("m_3511864_ne_11_060_20240629", "m_3511856_se_11_060_20240629")
+
     def __init__(self):
         self.calls = []
 
@@ -26,8 +30,8 @@ class FakeSession:
             return FakeResponse(
                 payload={
                     "features": [
-                        {"attributes": {"QQDATE": 1719619200000}},
-                        {"attributes": {"QQDATE": 1719619200000}},
+                        {"attributes": {"QQDATE": 1719619200000, "Name": name}}
+                        for name in self.scene_names
                     ]
                 }
             )
@@ -52,8 +56,12 @@ def test_download_naip_writes_xyz_tiles_and_manifest(tmp_path):
     assert info["provider_id"] == "usda-naip"
     assert info["capture_dates"] == ["2024-06-29"]
     assert info["redistributable"] is True
-    assert info["native_gsd_m"] == 0.3
+    assert info["native_gsd_m"] == 0.6
+    assert info["service_gsd_m"] == 0.3
+    assert info["source_gsd_m_observed"] == [0.6]
     assert info["content_sha256"]
+    query_call = next(call for call in session.calls if call[0].endswith("/query"))
+    assert query_call[1]["outFields"] == "QQDATE,Name"
     assert bundle.manifest["layers"]["imagery2d"] == info
     export_call = next(call for call in session.calls if call[0].endswith("/exportImage"))
     assert export_call[1]["bboxSR"] == "4326"
@@ -121,3 +129,68 @@ def test_naip_failure_never_installs_partial_tiles(tmp_path):
 
     assert not (bundle.root / "imagery2d").exists()
     assert "imagery2d" not in bundle.manifest["layers"]
+
+
+class MixedGsdSession(FakeSession):
+    # A buy-up 0.3 m quad next to a standard 0.6 m quad.
+    scene_names = ("m_3511864_ne_11_030_20240629", "m_3511856_se_11_060_20240629")
+
+
+class UnnamedSceneSession(FakeSession):
+    scene_names = ()
+
+
+def test_native_gsd_reports_coarsest_intersecting_scene(tmp_path):
+    """Mixed coverage is only as good as its worst scene."""
+    bundle = WorldBundle.create(
+        tmp_path / "bundle",
+        AreaOfInterest(
+            name="California City", bbox=BBox(-117.968, 35.122, -117.967, 35.123)
+        ),
+    )
+    info = download_naip_imagery(
+        bundle, zoom=17, workers=1, session=MixedGsdSession(), max_tiles=10
+    )
+    assert info["source_gsd_m_observed"] == [0.3, 0.6]
+    assert info["native_gsd_m"] == 0.6
+
+
+def test_native_gsd_is_null_when_scene_names_are_unavailable(tmp_path):
+    """Absent evidence must not be recorded as the service grid."""
+    bundle = WorldBundle.create(
+        tmp_path / "bundle",
+        AreaOfInterest(
+            name="California City", bbox=BBox(-117.968, 35.122, -117.967, 35.123)
+        ),
+    )
+    info = download_naip_imagery(
+        bundle, zoom=17, workers=1, session=UnnamedSceneSession(), max_tiles=10
+    )
+    assert info["native_gsd_m"] is None
+    assert info["service_gsd_m"] == 0.3
+
+
+def test_derived_zoom_stops_before_upsampling():
+    from worldkit.imagery import tiles as tile_math
+
+    lat = 35.1275
+    z = tile_math.zoom_for_resolution(lat, 0.6)
+    assert tile_math.meters_per_pixel(lat, z) <= 0.6
+    assert tile_math.meters_per_pixel(lat, z - 1) > 0.6
+    assert z == 18
+
+
+def test_upsampling_zoom_is_warned(tmp_path, caplog):
+    bundle = WorldBundle.create(
+        tmp_path / "bundle",
+        AreaOfInterest(
+            name="California City", bbox=BBox(-117.968, 35.122, -117.967, 35.123)
+        ),
+    )
+    with caplog.at_level("WARNING"):
+        download_naip_imagery(
+            bundle, zoom=19, workers=1, session=FakeSession(), max_tiles=64
+        )
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("upsamples the source 2.5x" in message for message in messages)
+    assert any("z18 is the closest honest zoom" in message for message in messages)

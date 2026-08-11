@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import hashlib
+import re
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -35,7 +36,24 @@ NAIP_PUBLIC_DOMAIN_URL = (
     "usgs-eros-archive-aerial-photography-national-agriculture-imagery-program-naip"
 )
 MAX_TILES_DEFAULT = 4096
+
+# The ImageServer resamples every state's imagery onto one 0.3 m mosaic grid.
+# That grid is a delivery detail, not the resolution of the source photography:
+# NAIP has been 0.6 m nationally since 2018, with 0.3 m flown only as a
+# per-state buy-up. Recording the grid as if it were the native GSD overstates
+# the imagery and invites zoom choices that upsample.
 NAIP_SERVICE_GSD_M = 0.3
+
+# Used only when the catalog returns no parsable scene names. z18 is ~0.5 m/px
+# in CONUS, which does not upsample the 0.6 m product NAIP has flown nationally
+# since 2018.
+NAIP_FALLBACK_ZOOM = 18
+
+# NAIP scene names carry the source GSD in centimetres, e.g.
+# ``m_3511864_ne_11_060_20240629`` is a 60 cm quarter-quad. This is the
+# authoritative per-scene value and costs nothing extra to read, because the
+# capture-date query already returns these records.
+_SCENE_GSD_CM = re.compile(r"^m_\d+_[a-z]{2}_\d+_(\d+)_", re.IGNORECASE)
 
 # Published extent of the CONUS service.  Keep this check client-side so a
 # request outside coverage cannot silently produce a bundle of blank tiles.
@@ -50,18 +68,41 @@ NAIP_CONUS_EXTENT = BBox(
 def download_naip_imagery(
     bundle: WorldBundle,
     *,
-    zoom: int,
+    zoom: int | None = None,
     max_tiles: int = MAX_TILES_DEFAULT,
     workers: int = 8,
     session: requests.Session | None = None,
 ) -> dict[str, Any]:
-    """Download current USDA NAIP imagery as aligned lossless XYZ PNG tiles."""
+    """Download current USDA NAIP imagery as aligned lossless XYZ PNG tiles.
+
+    ``zoom=None`` derives the zoom from the intersecting scenes' own ground
+    sample distance, the same rule NOAA selection uses.
+    """
     bundle.ensure_fresh_imagery_target()
     bbox = bundle.aoi.bbox
     if not _within_conus(bbox):
         raise RuntimeError(
             "USDA NAIP imagery is only available within the continental "
             "United States; choose another imagery source for this area"
+        )
+
+    sess = session or _retrying_session()
+    capture_dates, scene_gsds = _query_scene_metadata(sess, bbox)
+    # The coarsest intersecting scene bounds real detail across the whole AOI.
+    native_gsd_m = max(scene_gsds) if scene_gsds else None
+    zoom_derived = zoom is None
+    if zoom_derived:
+        zoom = (
+            tile_math.zoom_for_resolution(bbox.center[0], native_gsd_m)
+            if native_gsd_m is not None
+            else NAIP_FALLBACK_ZOOM
+        )
+        log.info(
+            "NAIP zoom z%d derived from %s",
+            zoom,
+            f"{native_gsd_m:.2f} m source scenes"
+            if native_gsd_m is not None
+            else "no scene GSD metadata; using the conservative default",
         )
 
     total = tile_math.count_tiles(bbox, zoom)
@@ -71,8 +112,18 @@ def download_naip_imagery(
             "lower --zoom, shrink the area, or raise --max-tiles"
         )
 
-    sess = session or _retrying_session()
-    capture_dates = _query_capture_dates(sess, bbox)
+    mpp = tile_math.meters_per_pixel(bbox.center[0], zoom)
+    if native_gsd_m is not None and mpp < native_gsd_m / 1.5:
+        log.warning(
+            "z%d gives %.3f m/px but the intersecting NAIP scenes are %.2f m; "
+            "this upsamples the source %.1fx and adds no scene detail "
+            "(z%d is the closest honest zoom)",
+            zoom,
+            mpp,
+            native_gsd_m,
+            native_gsd_m / mpp,
+            tile_math.zoom_for_resolution(bbox.center[0], native_gsd_m),
+        )
     target = bundle.root / "imagery2d"
     with tempfile.TemporaryDirectory(prefix=".worldkit-naip-", dir=bundle.root) as tmp:
         out_dir = Path(tmp) / "imagery2d"
@@ -108,10 +159,11 @@ def download_naip_imagery(
         "zoom": zoom,
         "extension": "png",
         "tile_size": 256,
-        "meters_per_pixel": round(
-            tile_math.meters_per_pixel(bbox.center[0], zoom), 3
-        ),
-        "native_gsd_m": NAIP_SERVICE_GSD_M,
+        "meters_per_pixel": round(mpp, 3),
+        "native_gsd_m": native_gsd_m,
+        "service_gsd_m": NAIP_SERVICE_GSD_M,
+        "source_gsd_m_observed": scene_gsds,
+        "zoom_derived_from_native_gsd": zoom_derived,
         "tiles": results["downloaded"],
         "failed": 0,
         "bytes": results["bytes"],
@@ -171,8 +223,10 @@ def _within_conus(bbox: BBox) -> bool:
     )
 
 
-def _query_capture_dates(session: requests.Session, bbox: BBox) -> list[str]:
-    """Return distinct YYYY-MM-DD acquisition dates touching the AOI."""
+def _query_scene_metadata(
+    session: requests.Session, bbox: BBox
+) -> tuple[list[str], list[float]]:
+    """Return acquisition dates and source GSDs for scenes touching the AOI."""
     response = session.get(
         f"{NAIP_IMAGE_SERVER}/query",
         params={
@@ -182,7 +236,7 @@ def _query_capture_dates(session: requests.Session, bbox: BBox) -> list[str]:
             "geometryType": "esriGeometryEnvelope",
             "inSR": "4326",
             "spatialRel": "esriSpatialRelIntersects",
-            "outFields": "QQDATE",
+            "outFields": "QQDATE,Name",
             "returnGeometry": "false",
         },
         timeout=30,
@@ -192,12 +246,17 @@ def _query_capture_dates(session: requests.Session, bbox: BBox) -> list[str]:
     if payload.get("error"):
         raise RuntimeError(f"USDA NAIP catalog query failed: {payload['error']}")
     dates: set[str] = set()
+    gsds: set[float] = set()
     for feature in payload.get("features", []):
-        timestamp_ms = feature.get("attributes", {}).get("QQDATE")
+        attributes = feature.get("attributes", {})
+        timestamp_ms = attributes.get("QQDATE")
         if timestamp_ms is not None:
             captured = datetime.fromtimestamp(timestamp_ms / 1000, tz=timezone.utc)
             dates.add(captured.date().isoformat())
-    return sorted(dates)
+        match = _SCENE_GSD_CM.match(str(attributes.get("Name") or ""))
+        if match:
+            gsds.add(int(match.group(1)) / 100.0)
+    return sorted(dates), sorted(gsds)
 
 
 def _fetch_tile(
